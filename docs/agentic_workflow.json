@@ -15,9 +15,12 @@
           "read_tools",
           "planning_engine",
           "grounded_answer",
+          "supply_event",
+          "case_coordinator",
+          "impact_agent",
           "audit_log"
         ],
-        "note": "Ask MedStock answers with seven read-only tools, checks figures against the engine and logs every run."
+        "note": "Ask MedStock and the Inventory Impact Agent use read-only tools, check figures against the engine and log every run."
       },
       {
         "id": "agent_team",
@@ -57,7 +60,7 @@
     },
     {
       "id": "team",
-      "label": "Coming later: coordinated supply recovery team",
+      "label": "Supply recovery team (Impact built, Sourcing & Planner next)",
       "variant": "exception"
     },
     {
@@ -216,7 +219,7 @@
       "type": "external",
       "label": "Recall or outage",
       "sublabel": "or a stock shortage",
-      "tag": "COMING LATER",
+      "tag": "BUILT",
       "width": 145
     },
     {
@@ -236,7 +239,7 @@
       "type": "backend",
       "label": "Inventory Impact Agent",
       "sublabel": "items, lots, supply",
-      "tag": "COMING LATER",
+      "tag": "BUILT",
       "width": 145
     },
     {
@@ -418,15 +421,15 @@
       "dot": "emerald",
       "title": "Built today",
       "items": [
-        "Ask MedStock uses seven read-only tools",
-        "Answers show their evidence and every run is logged"
+        "Ask MedStock and Inventory Impact Agent use read-only tools",
+        "Reports and answers show their evidence and every run is logged"
       ]
     },
     {
       "dot": "amber",
       "title": "Coming later",
       "items": [
-        "Impact and sourcing agents work the same case in parallel",
+        "Sourcing Agent investigates replacement options in parallel",
         "The Recovery Planner prepares one proposal for a person"
       ]
     },

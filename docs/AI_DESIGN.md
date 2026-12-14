@@ -1,13 +1,10 @@
 # Adding agentic AI to MedStock
 
-Design document, v0.2. Author: Wendyl Jaca. Status: phase 1 built (Ask MedStock), on Gemini by default.
+Design document, v0.3. Author: Wendyl Jaca. Status: Ask MedStock and Inventory Impact Agent built (read-only), on Gemini by default.
 
 ## Summary
 
-**Today:** Ask MedStock is a Gemini-powered, tool-using, **read-only** assistant. It answers questions by
-calling seven read-only tools, often several per question, and cannot place orders, change stock,
-resolve alerts or carry out its suggestions. It is not an autonomous agent. The approval-based features
-below are planned (marked "Coming later") and are not available.
+**Today:** Ask MedStock and the Inventory Impact Agent are Gemini-powered, tool-using, **read-only** capabilities. Ask MedStock answers questions using seven read-only tools. On **Recalls & disruptions (Alerts)**, the deterministic Case Coordinator opens or reuses a case (`recovery_cases`) and runs the Inventory Impact Agent (`IMPACT_TOOLS`, including ward usage and event scope lookups) to produce a validated, structured impact report (`case_reports`) covering affected items, lots, hospital wards and exposed open orders. Neither agent can place orders, change stock, resolve alerts or carry out its suggestions. The remaining approval-based and team features below (Sourcing Agent, Recovery Planner Agent, proposal queue) are planned (marked "Coming later") and are not available yet.
 
 MedStock already has a deterministic planning engine, a full stock ledger and a simulation clock.
 AI agents are added on top of that engine. They read the app's numbers through tools, propose
@@ -34,11 +31,11 @@ built from what is planned instead of presenting a future multi-agent system as 
 | Capability | Homepage status |
 |---|---|
 | Ask MedStock | Built: tool-using, read-only analysis with evidence checks and an audit log |
-| Inventory Impact Agent | Coming later: finds the items, lots and services affected by a shortage, recall or vendor outage |
+| Inventory Impact Agent | Built: finds the items, lots and services affected by a shortage, recall or vendor outage |
 | Sourcing Agent | Coming later: finds replacement supply from vendors, open orders, lead times, backup sources and cost |
 | Recovery Planner Agent | Coming later: combines both reports into one evidence-backed recovery proposal |
 
-### Coordinated Supply Recovery Team (planned, not built)
+### Coordinated Supply Recovery Team (Inventory Impact Agent built; Sourcing & Planner planned)
 
 The three planned agents form the first agent team. On a shortage, recall or vendor outage, a
 deterministic Case Coordinator opens a case and assigns the Inventory Impact Agent and the Sourcing

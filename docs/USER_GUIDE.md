@@ -433,6 +433,12 @@ answer in progress when the limit is reached can take the total slightly over it
 - **Coming later:** suggestions you approve, such as draft order proposals for a person to review. This
   is not available yet.
 
+### 6.13 Inventory Impact Agent (Alerts)
+On **Alerts** (Recalls & disruptions), click **Analyze impact** on an active vendor disruption or choose any
+outage, recall or shortage-risk item under **Inventory Impact Agent**. The Case Coordinator opens or reuses a
+case and the agent inspects affected items, lots, hospital wards and open orders using read-only tools,
+then shows a structured report with validation checks. It cannot place orders or change stock.
+
 ---
 
 ## 7. The simulation clock

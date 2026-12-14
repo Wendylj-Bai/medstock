@@ -205,12 +205,12 @@ def test_homepage_presents_agentic_ai_as_built_and_planned(monkeypatch):
     assert "people retain approval" in html and "governed tools" in html
     assert "Gemini" not in html                              # provider stays in Ask MedStock, Help, privacy and docs
 
-    # the agent table: Ask MedStock is built, the three team agents are coming later
+    # the agent table: Ask MedStock and Inventory Impact Agent are built; Sourcing and Recovery Planner are coming later
     table = html[html.index('class="ms-agent-table"'):html.index("</table>")]
     rows = re.findall(r'<tr><td data-label="Agent">([^<]+)</td><td data-label="Status">'
                       r'<span class="ms-agent-status (\w+)">([^<]+)</span>', table)
     assert rows == [("Ask MedStock", "built", "Built"),
-                    ("Inventory Impact Agent", "planned", "Coming later"),
+                    ("Inventory Impact Agent", "built", "Built"),
                     ("Sourcing Agent", "planned", "Coming later"),
                     ("Recovery Planner Agent", "planned", "Coming later")]
     for old in ("Buyer Agent", "Disruption Agent"):              # superseded by the recovery team

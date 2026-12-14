@@ -1383,3 +1383,82 @@ def test_expiring_view_and_bell_use_one_rule_for_recalled_lots(app):
     open_page(at, "Inventory")
     assert expiring_quick_count(at) == count - 1                   # a pulled lot is a recall, not expiring stock
     assert at.button(key="bell_btn").label == f"Open notifications, {(count - 1) + 1} active"
+
+
+# ---------------------------------------------------------------------------
+# Inventory Impact Agent on Recalls & disruptions (Alerts)
+# ---------------------------------------------------------------------------
+def test_alerts_impact_agent_without_api_key_shows_setup_and_disables_button(app, monkeypatch):
+    import assistant
+    at, _ = app
+    monkeypatch.setattr(assistant, "get_api_key", lambda *a, **k: None)
+    main = open_page(at, "Recalls & disruptions")
+    assert not at.exception
+    info = " ".join(i.value for i in main.info)
+    assert "GEMINI_API_KEY" in info and "Inventory Impact Agent" in info
+    run_btn = next((b for b in main.button if b.key == "impact_run_btn"), None)
+    if run_btn is not None:
+        assert run_btn.disabled
+
+
+def test_alerts_impact_agent_analyzes_outage_with_fake_gemini_and_writes_no_stock(app, monkeypatch):
+    import json
+    from types import SimpleNamespace as NS
+    from google.genai import types as gt
+    import assistant
+    import events
+
+    at, conn = app
+    outage_end = events.start_outage(conn, "Pacific Pharma Supply", 10, "Plant shutdown")
+    assert outage_end is not None
+    outage_id = conn.execute("SELECT outage_id FROM vendor_outages ORDER BY outage_id DESC LIMIT 1").fetchone()[0]
+    stock_before = conn.execute("SELECT COALESCE(SUM(qty), 0) FROM lots").fetchone()[0]
+    po_before = conn.execute("SELECT COUNT(*) FROM purchase_orders").fetchone()[0]
+
+    report_json = json.dumps({
+        "headline": "Pacific Pharma Supply outage places Vital items on backup sourcing.",
+        "severity": "high",
+        "affected_items": [{"item_id": "MED001", "name": "Sample", "ved": "V", "usable": 100,
+                            "on_order": 0, "days_of_supply": 5.0, "shortage_date": None,
+                            "projected_short_units": 0, "impact_note": "Backup vendor active."}],
+        "affected_lots": [],
+        "affected_services": [{"ward": "ICU", "items": ["MED001"], "units_30d": 12, "stockouts_30d": 0,
+                               "risk_note": "Primary consumer"}],
+        "open_orders_exposed": [],
+        "key_findings": ["MED001 has 100 usable units (5.0 days of supply)."],
+        "recommended_next_focus": "Review backup lead times in Purchasing.",
+    })
+    usage = NS(prompt_token_count=400, candidates_token_count=80, thoughts_token_count=0,
+               cached_content_token_count=0, tool_use_prompt_token_count=0)
+    replies = [
+        NS(candidates=[NS(content=gt.Content(role="model", parts=[
+            gt.Part(function_call=gt.FunctionCall(id="c1", name="get_event_scope",
+                                                  args={"event_type": "outage", "event_ref": "Pacific Pharma Supply"}))
+        ]), finish_reason=NS(name="STOP"))], usage_metadata=usage, prompt_feedback=None),
+        NS(candidates=[NS(content=gt.Content(role="model", parts=[gt.Part(text=report_json)]),
+                          finish_reason=NS(name="STOP"))], usage_metadata=usage, prompt_feedback=None),
+    ]
+
+    class _FakeClient:
+        def __init__(self):
+            self.models = NS(generate_content=self._gen)
+
+        def _gen(self, model, contents, config):
+            return replies.pop(0)
+
+    monkeypatch.setattr(assistant, "get_api_key", lambda *a, **k: "test-key-not-real")
+    monkeypatch.setattr(assistant, "make_provider",
+                        lambda cfg, key, system_prompt=assistant.SYSTEM_PROMPT, tools=assistant.TOOLS:
+                        assistant.GeminiProvider(_FakeClient(), cfg["model"], cfg["billing"],
+                                                 system_prompt=system_prompt, tools=tools))
+
+    main = open_page(at, "Recalls & disruptions")
+    assert not at.exception
+    main.button(key=f"impact_outage_{outage_id}").click().run()
+    assert not at.exception
+    md = " ".join(m.value for m in at.main.markdown)
+    assert "Pacific Pharma Supply outage places Vital items on backup sourcing." in md
+    assert "MED001 has 100 usable units" in md
+    assert conn.execute("SELECT COALESCE(SUM(qty), 0) FROM lots").fetchone()[0] == stock_before
+    assert conn.execute("SELECT COUNT(*) FROM purchase_orders").fetchone()[0] == po_before
+    assert conn.execute("SELECT COUNT(*) FROM case_reports WHERE agent = 'inventory_impact' AND status = 'ok'").fetchone()[0] == 1

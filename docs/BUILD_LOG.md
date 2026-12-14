@@ -460,3 +460,38 @@ are withheld. The engine reports differences, and for several runs their mean, r
 never names a preferred policy. In one 60-day run, policy B had fewer Vital stockouts than A, which is
 exactly why one run proves nothing. One 60-day pair takes about 41 seconds on my laptop. The full suite
 passed with 237 tests.
+
+## 26. Homepage redesign
+
+**Date:** December 13, 2026
+
+**Built:** Updated `homepage.py` with an interactive 3-tab product preview in the hero (Dashboard, Inventory, Ask AI), color-coded tool cards, an interactive sample answer previewer for Ask MedStock, a mobile navigation menu inside the sticky bar, and a tabbed switcher for the "From the course" and "My additions" cards.
+
+**Problem:** The old homepage had a static hero photo that did not show the signed-in app, five identical purple tool headers, and 13 stacked course and extension cards that made the page very long. Below 1100 px, the header links disappeared with no fallback menu.
+
+**Decision:** I kept all existing section anchors, workflow diagrams, honest AI scope, and test contracts intact while replacing the static hero graphic and stacked card lists with interactive Streamlit segmented controls and pure CSS mobile navigation. All prose follows the plain-language rules in `AGENTS.md`.
+
+---
+
+## 27. Inventory Impact Agent and Case Coordinator
+
+**Date:** December 13, 2026
+
+**Built:** The first specialist agent of the Supply Recovery Team: the deterministic Case Coordinator
+(`open_or_get_case` in `assistant.py`, writing to `recovery_cases` and `case_reports`) and the read-only
+Inventory Impact Agent (`run_impact_agent`). It adds two read-only tools (`get_ward_usage` and
+`get_event_scope`) alongside Ask MedStock's tools so it can identify affected items (sorted by VED and days
+of supply), lots, hospital wards and exposed open purchase orders for a vendor outage, lot recall or
+shortage-risk item. A deterministic validator checks referenced item IDs, PO numbers and grounded figures
+against the engine before displaying the report on **Alerts** (`Recalls & disruptions`). The homepage table
+and `docs/agentic_workflow.json` (`static/home/agentic-workflow.html`) now mark the Inventory Impact Agent
+as Built while Sourcing Agent and Recovery Planner Agent remain Coming later.
+
+**Problem:** Ask MedStock's seven tools did not expose which hospital wards consume an item or group an
+entire vendor outage or recall into one case-ready scope, and running free-form chat had no structured
+handoff table for the future Sourcing Agent and Recovery Planner Agent.
+
+**Decision:** Keep Ask MedStock's `TOOLS` and `HANDLERS` untouched at seven lookups, and give the
+Inventory Impact Agent `IMPACT_TOOLS` plus a strict JSON report structure saved in `case_reports`. Every
+run shares the same provider adapter, daily caps, cost estimates and `ai_runs` audit log, and remains
+strictly read-only.

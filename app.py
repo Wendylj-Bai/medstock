@@ -6,6 +6,7 @@ Then open the link it prints (usually http://localhost:8501).
 """
 
 import html
+import json
 import math
 import re
 import uuid
@@ -477,6 +478,29 @@ st.html("<style>" + ui.nav_css(PAGE)                    # no count on the Alerts
 # ---------------------------------------------------------------------------
 # Help page: the user guide (docs/USER_GUIDE.md), shown inside the app
 # ---------------------------------------------------------------------------
+def _ai_runtime():
+    """Provider settings, API key and signed-in user for AI features (Ask MedStock, Impact Agent)."""
+    try:
+        cfg = assistant.settings(st.secrets)
+        key = assistant.get_api_key(st.secrets, cfg["provider"])
+    except Exception:
+        cfg = assistant.settings(None)
+        key = assistant.get_api_key(None, cfg["provider"])
+    name = {"gemini": "Google Gemini", "anthropic": "Anthropic Claude"}[cfg["provider"]]
+    free = cfg["provider"] == "gemini" and cfg["billing"] != "paid"
+    user = auth.current_user() or "demo"
+    return cfg, key, name, free, user
+
+
+def _ai_setup_notice(ai_cfg, ai_name, feature_name="Ask MedStock"):
+    key_name = assistant.KEY_NAMES[ai_cfg["provider"]]
+    st.info(f"{feature_name} is not switched on for this server yet. To turn it on, the app owner adds a "
+            f"{ai_name} API key: a line `{key_name} = \"...\"` in "
+            "`.streamlit/secrets.toml` (on Streamlit Cloud: Manage app > Settings > Secrets), then reload. "
+            "The key stays in secrets and is never saved in the code. Everything else in MedStock works "
+            "without it.")
+
+
 if PAGE == "Ask MedStock":
     st.header("Ask MedStock")             # (this page is drawn before page_header() is defined below)
     st.caption("Ask about stock risks, what to reorder, Vital items, vendor disruptions, recalls or performance, "
@@ -487,15 +511,7 @@ if PAGE == "Ask MedStock":
     st.caption("It may make several lookups before answering, and shows what it checked under each answer. It "
                "explains and advises, but it cannot place orders, change stock, resolve alerts or carry out its "
                "suggestions; it tells you which page does that. All data is fictional.")
-    try:
-        ai_cfg = assistant.settings(st.secrets)
-        ai_key = assistant.get_api_key(st.secrets, ai_cfg["provider"])
-    except Exception:
-        ai_cfg = assistant.settings(None)
-        ai_key = assistant.get_api_key(None, ai_cfg["provider"])
-    ai_name = {"gemini": "Google Gemini", "anthropic": "Anthropic Claude"}[ai_cfg["provider"]]
-    ai_free = ai_cfg["provider"] == "gemini" and ai_cfg["billing"] != "paid"
-    ai_user = auth.current_user() or "demo"
+    ai_cfg, ai_key, ai_name, ai_free, ai_user = _ai_runtime()
     st.session_state.setdefault("ai_messages", [])      # the conversation in the provider's format (append-only)
     st.session_state.setdefault("ai_chat", [])          # what is shown on screen
     if st.session_state.get("ai_provider") != (ai_cfg["provider"], ai_cfg["model"]):   # switching starts over
@@ -509,12 +525,7 @@ if PAGE == "Ask MedStock":
                + "Use it only with this fictional demo data, never with real patient, hospital, vendor-confidential "
                  "or personal information.")
     if not ai_key:
-        key_name = assistant.KEY_NAMES[ai_cfg["provider"]]
-        st.info(f"Ask MedStock is not switched on for this server yet. To turn it on, the app owner adds a "
-                f"{ai_name} API key: a line `{key_name} = \"...\"` in "
-                "`.streamlit/secrets.toml` (on Streamlit Cloud: Manage app > Settings > Secrets), then reload. "
-                "The key stays in secrets and is never saved in the code. Everything else in MedStock works "
-                "without it.")
+        _ai_setup_notice(ai_cfg, ai_name, "Ask MedStock")
     for m in st.session_state["ai_chat"]:
         with st.chat_message(m["role"], avatar=":material/person:" if m["role"] == "user" else ":material/auto_awesome:"):
             st.markdown(m["text"])
@@ -1657,6 +1668,8 @@ if PAGE == "Recalls & disruptions":
             st.button(f"Show {n(ALERTS['expiring'], 'expiring item')} in Inventory", key="alerts_go_expiring",
                       icon=":material/arrow_forward:", icon_position="right", on_click=open_inventory_view,
                       args=("Expiring",))
+    ai_cfg, ai_key, ai_name, ai_free, ai_user = _ai_runtime()
+    pending_impact = None
     for o in active_outages.itertuples():
         affected = plan[plan["supplier"] == o.supplier]
         with st.container(border=True, key=f"card_outage_{o.outage_id}"):
@@ -1665,9 +1678,13 @@ if PAGE == "Recalls & disruptions":
                         "to a backup vendor: " + ", ".join(f"{r.name} (now from {r.backup_supplier})"
                                                             for r in affected.head(5).itertuples())
                         + (f" and {len(affected) - 5} more." if len(affected) > 5 else "."))
-            if st.button(f"{o.supplier} is supplying again", icon=":material/check_circle:", key=f"end_outage_{o.outage_id}",
-                         help="Ends the disruption today. New orders go to this vendor again. You confirm first."):
+            oc1, oc2 = st.columns([1.4, 1])
+            if oc1.button(f"{o.supplier} is supplying again", icon=":material/check_circle:", key=f"end_outage_{o.outage_id}",
+                          help="Ends the disruption today. New orders go to this vendor again. You confirm first."):
                 ask("end_outage", supplier=o.supplier, outage_id=int(o.outage_id))
+            if oc2.button("Analyze impact", icon=":material/analytics:", key=f"impact_outage_{o.outage_id}",
+                          disabled=not ai_key, help="Run the Inventory Impact Agent on this outage."):
+                pending_impact = ("outage", o.supplier)
 
     a, b = st.columns(2, gap="medium")
     with a.container(border=True, key="card_recall"):
@@ -1718,6 +1735,121 @@ if PAGE == "Recalls & disruptions":
             ask("outage", origin="Simulated", **pick)
         else:
             st.info("Every vendor is already disrupted.")
+
+    section("Inventory Impact Agent", "Affected items, lots and services for a shortage, recall or vendor outage",
+            "sparkles", "violet")
+    st.caption(f":material/shield: Powered by {ai_name} ({ai_cfg['model']}), read-only over MedStock's tools. "
+               "Calculations and case tracking stay outside the model. "
+               + ("On Gemini's free tier, Google may use submitted text to improve its products. " if ai_free else "")
+               + "Fictional demo data only.")
+    if not ai_key:
+        _ai_setup_notice(ai_cfg, ai_name, "Inventory Impact Agent")
+
+    shortage_items = plan[~plan["availability_risk"].str.startswith("🟢")].sort_values("days_of_supply")
+    target_choices = []
+    for o in active_outages.itertuples():
+        target_choices.append(("outage", o.supplier, f"Vendor outage: {o.supplier} (until {ui.fmt_date(o.end_date)})"))
+    for r in recall_list.head(15).itertuples():
+        target_choices.append(("recall", r.lot_no, f"Recall: lot {r.lot_no} · {r.name} ({r.ved})"))
+    for s in shortage_items.head(25).itertuples():
+        target_choices.append(("shortage", s.item_id,
+                               f"Shortage risk: {s.name} ({s.ved}, {ui.fmt_num(s.days_of_supply, 1)} days left)"))
+    with st.container(border=True, key="card_impact_agent"):
+        if target_choices:
+            i1, i2 = st.columns([3, 1.1], vertical_alignment="bottom")
+            pick_idx = i1.selectbox("Event or item to investigate", range(len(target_choices)),
+                                    format_func=lambda idx: target_choices[idx][2], key="impact_target_pick")
+            if i2.button("Analyze impact", icon=":material/analytics:", type="primary", disabled=not ai_key,
+                         key="impact_run_btn", width="stretch"):
+                pending_impact = (target_choices[pick_idx][0], target_choices[pick_idx][1])
+        else:
+            st.caption(":material/check_circle: No active outages, recalls or shortage-risk items to investigate right now.")
+
+        if pending_impact and ai_key:
+            ev_type, ev_ref = pending_impact
+            with st.status("Investigating impact…", expanded=False) as imp_status:
+                def _show_imp_tool(name, _input, failed):
+                    imp_status.write(f"{'Could not read' if failed else 'Checked'} "
+                                     f"{assistant.TOOL_LABELS.get(name, name).lower()}")
+                ctx = assistant.Context(conn, TODAY, plan, lots=lots, po_list=po_list, outlook=outlook)
+                try:
+                    imp_provider = assistant.make_provider(
+                        ai_cfg, ai_key, system_prompt=assistant.IMPACT_SYSTEM_PROMPT, tools=assistant.IMPACT_TOOLS)
+                    res = assistant.run_impact_agent(
+                        imp_provider, ctx, ev_type, ev_ref, user=ai_user, on_tool=_show_imp_tool,
+                        budget=ai_cfg["daily_budget_usd"], question_limit=ai_cfg["daily_question_limit"])
+                    st.session_state["selected_impact_case_id"] = res["case"]["case_id"]
+                    imp_status.update(label="Impact report ready" if res["status"] == "ok" else "Stopped", state="complete")
+                except Exception as e:
+                    imp_status.update(label="Stopped", state="error")
+                    st.error(f"Impact analysis could not run: {assistant._safe_error(e)}")
+
+        cases = assistant.list_cases(conn)
+        if cases:
+            case_ids = [c["case_id"] for c in cases]
+            case_map = {c["case_id"]: c for c in cases}
+            if st.session_state.get("selected_impact_case_id") not in case_map:
+                st.session_state["selected_impact_case_id"] = case_ids[0]
+            sel_id = st.selectbox("Investigation cases", case_ids,
+                                  format_func=lambda cid: f"Case #{cid} · {case_map[cid]['title']} ({case_map[cid]['status']})",
+                                  key="selected_impact_case_id")
+            rep = assistant.latest_case_report(conn, sel_id, agent="inventory_impact")
+            if rep:
+                data = rep["report"]
+                sev = str(data.get("severity", "moderate")).lower()
+                sev_badge = {"critical": ":red-badge[Critical]", "high": ":orange-badge[High]",
+                             "moderate": ":violet-badge[Moderate]", "low": ":green-badge[Low]"}.get(sev, ":gray-badge[Info]")
+                st.markdown(f"{sev_badge} **{ui.md_safe(data.get('headline') or rep.get('summary') or 'Impact report')}**")
+                run_row = conn.execute("SELECT * FROM ai_runs WHERE run_id = ?", (rep["run_id"],)).fetchone() if rep.get("run_id") else None
+                if run_row:
+                    ungrounded = json.loads(run_row["ungrounded"] or "[]")
+                    grounded = (f"all {n(run_row['figures'], 'figure')} found in the looked-up data" if not ungrounded
+                                else f"{len(ungrounded)} of {n(run_row['figures'], 'figure')} not found in the looked-up data")
+                    cost_txt = (ui.md_safe(f"est. ${run_row['cost_usd']:.4f} at paid rates")
+                                if run_row["cost_usd"] is not None else "provider-dependent cost")
+                    st.caption(f"Case #{sel_id} · {n(run_row['tool_calls'], 'lookup')} · "
+                               f"{run_row['latency_ms'] / 1000:.1f} s · {cost_txt} · {grounded}")
+                    tool_rows = conn.execute(
+                        "SELECT tool, input_json, is_error FROM ai_tool_calls WHERE run_id = ? ORDER BY seq",
+                        (rep["run_id"],)).fetchall()
+                    if tool_rows:
+                        with st.expander("What the Inventory Impact Agent looked up"):
+                            for tr in tool_rows:
+                                t_args = json.loads(tr["input_json"] or "{}")
+                                args_txt = ", ".join(f"{k}={v}" for k, v in t_args.items())
+                                st.markdown(f"- **{assistant.TOOL_LABELS.get(tr['tool'], tr['tool'])}**"
+                                            + (f" ({args_txt})" if args_txt else "") + (" · error" if tr["is_error"] else ""))
+                if rep["validation_notes_list"]:
+                    st.warning("Validation checks: " + "; ".join(rep["validation_notes_list"]))
+                for finding in data.get("key_findings") or []:
+                    st.markdown(f"- {ui.md_safe(finding)}")
+                if data.get("recommended_next_focus"):
+                    st.info("Next step for sourcing or buyer review: " + ui.md_safe(data["recommended_next_focus"]))
+                t_items, t_lots, t_serv, t_pos = st.tabs(["Affected items", "Affected lots", "Affected services", "Open orders exposed"])
+                with t_items:
+                    rows = data.get("affected_items") or []
+                    if rows:
+                        st.dataframe(pd.DataFrame(rows).fillna("n/a"), hide_index=True, width="stretch")
+                    else:
+                        st.caption("No affected items listed.")
+                with t_lots:
+                    rows = data.get("affected_lots") or []
+                    if rows:
+                        st.dataframe(pd.DataFrame(rows).fillna("n/a"), hide_index=True, width="stretch")
+                    else:
+                        st.caption("No affected lots listed.")
+                with t_serv:
+                    rows = data.get("affected_services") or []
+                    if rows:
+                        st.dataframe(pd.DataFrame(rows).fillna("n/a"), hide_index=True, width="stretch")
+                    else:
+                        st.caption("No affected hospital wards listed.")
+                with t_pos:
+                    rows = data.get("open_orders_exposed") or []
+                    if rows:
+                        st.dataframe(pd.DataFrame(rows).fillna("n/a"), hide_index=True, width="stretch")
+                    else:
+                        st.caption("No exposed open purchase orders listed.")
 
     section("Event history", "Every recall and disruption so far", "history", "green")
     h1, h2 = st.tabs(["Recalls", "Vendor disruptions"])

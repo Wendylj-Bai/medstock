@@ -367,3 +367,127 @@ def test_tests_cannot_create_a_real_ai_client():
                  lambda: anthropic.AsyncAnthropic(api_key="not-a-key")):
         with pytest.raises(RuntimeError, match="real AI client"):                  # the SDKs are blocked too
             make()
+
+
+# --- Inventory Impact Agent and Case Coordinator --------------------------------
+
+def test_impact_tools_are_strict_and_read_only():
+    names = {t["name"] for t in assistant.IMPACT_TOOLS}
+    assert names == set(assistant.IMPACT_HANDLERS)
+    assert all(n.startswith(("get_", "find_", "trace_")) for n in names)
+    assert all(t["strict"] and t["input_schema"]["additionalProperties"] is False for t in assistant.IMPACT_TOOLS)
+
+
+def test_get_ward_usage_and_get_event_scope_cover_outage_recall_and_shortage(ctx):
+    import events
+    db.issue(ctx.conn, "MED005", 2, "ICU", on_date=ctx.today)
+    out, err = assistant.run_tool(ctx, "get_ward_usage", {"item_id": "MED005", "days": 30},
+                                  handlers=assistant.IMPACT_HANDLERS)
+    assert not err
+    ward_data = json.loads(out)
+    assert any(w["ward"] == "ICU" and w["units_issued"] >= 2 for w in ward_data["wards"])
+
+    # Outage scope
+    events.start_outage(ctx.conn, "Pacific Pharma Supply", 10, "Raw material shortage", on_date=ctx.today)
+    out, err = assistant.run_tool(ctx, "get_event_scope",
+                                  {"event_type": "outage", "event_ref": "Pacific Pharma Supply"},
+                                  handlers=assistant.IMPACT_HANDLERS)
+    assert not err
+    scope = json.loads(out)
+    assert scope["event_type"] == "outage" and scope["affected_item_count"] > 0
+    assert scope["affected_items"][0]["ved"] == "V"                               # Vital items prioritized first
+
+    # Recall scope
+    lot = ctx.conn.execute("SELECT lot_no FROM lots WHERE qty > 0 AND expiry_date > ? LIMIT 1",
+                           (ctx.today.isoformat(),)).fetchone()[0]
+    events.recall_lot(ctx.conn, lot, "I", "Test recall", on_date=ctx.today)
+    out, err = assistant.run_tool(ctx, "get_event_scope", {"event_type": "recall", "event_ref": lot},
+                                  handlers=assistant.IMPACT_HANDLERS)
+    assert not err
+    rec_scope = json.loads(out)
+    assert rec_scope["recall"]["lot_no"] == lot
+
+    # Shortage scope
+    out, err = assistant.run_tool(ctx, "get_event_scope", {"event_type": "shortage", "event_ref": "MED005"},
+                                  handlers=assistant.IMPACT_HANDLERS)
+    assert not err
+    assert json.loads(out)["affected_items"][0]["item_id"] == "MED005"
+
+
+def test_case_coordinator_reuses_existing_case_for_same_event(ctx):
+    import events
+    events.start_outage(ctx.conn, "Pacific Pharma Supply", 7, "test", on_date=ctx.today)
+    c1 = assistant.open_or_get_case(ctx.conn, "outage", "Pacific Pharma Supply", ctx.today, user="tester")
+    c2 = assistant.open_or_get_case(ctx.conn, "outage", "Pacific Pharma Supply", ctx.today, user="tester")
+    assert c1["case_id"] == c2["case_id"] and c1["case_key"] == c2["case_key"]
+
+
+def test_impact_agent_runs_with_fake_gemini_stores_structured_report_and_is_read_only(ctx):
+    import events
+    events.start_outage(ctx.conn, "Pacific Pharma Supply", 14, "Plant shutdown", on_date=ctx.today)
+    row = ctx.plan[ctx.plan["supplier"] == "Pacific Pharma Supply"].iloc[0]
+    usable = round(float(row["usable"]), 2)
+    dos = round(float(row["days_of_supply"]), 2)
+    payload = {
+        "headline": f"Pacific Pharma Supply outage affects {row['name']} with {dos} days of supply left.",
+        "severity": "high",
+        "affected_items": [{"item_id": row["item_id"], "name": row["name"], "ved": row["ved"],
+                            "usable": usable, "on_order": int(row["on_order"]), "days_of_supply": dos,
+                            "shortage_date": None, "projected_short_units": 0,
+                            "impact_note": f"Backup vendor is {row['backup_supplier']}."}],
+        "affected_lots": [],
+        "affected_services": [{"ward": "ICU", "items": [row["item_id"]], "units_30d": 0, "stockouts_30d": 0,
+                               "risk_note": "Monitor daily usage."}],
+        "open_orders_exposed": [],
+        "key_findings": [f"{row['name']} has {usable} usable units ({dos} days of supply)."],
+        "recommended_next_focus": "Check backup vendor lead times with the Sourcing Agent.",
+    }
+    client = FakeGemini(
+        g_reply([g_call("get_event_scope", {"event_type": "outage", "event_ref": "Pacific Pharma Supply"}, "i1")]),
+        g_text(json.dumps(payload)),
+    )
+    provider = assistant.GeminiProvider(client, system_prompt=assistant.IMPACT_SYSTEM_PROMPT,
+                                        tools=assistant.IMPACT_TOOLS)
+    before = stock(ctx.conn)
+    res = assistant.run_impact_agent(provider, ctx, "outage", "Pacific Pharma Supply", user="tester")
+    assert res["status"] == "ok" and res["case"]["status"] == "investigated"
+    assert res["validation_notes"] == []
+    assert res["report"]["severity"] == "high" and res["report"]["affected_items"][0]["item_id"] == row["item_id"]
+    assert stock(ctx.conn) == before
+    saved = assistant.latest_case_report(ctx.conn, res["case"]["case_id"], "inventory_impact")
+    assert saved is not None and saved["report"]["headline"] == payload["headline"]
+    run_row = ctx.conn.execute("SELECT agent, status FROM ai_runs WHERE run_id = ?", (res["run"]["run_id"],)).fetchone()
+    assert tuple(run_row) == ("inventory_impact", "ok")
+    cfg = client.requests[0]["config"]
+    assert "Inventory Impact Agent" in cfg.system_instruction
+    assert "get_event_scope" in {d.name for d in cfg.tools[0].function_declarations}
+
+
+def test_impact_agent_flags_ungrounded_numbers_unknown_ids_and_non_json(ctx):
+    bad_payload = {
+        "headline": "Fake figure 98765.4 units.",
+        "severity": "extreme",
+        "affected_items": [{"item_id": "NOPE999", "name": "Fake"}],
+        "affected_lots": [],
+        "affected_services": [],
+        "open_orders_exposed": [{"order_no": "PO-NOPE"}],
+        "key_findings": [],
+        "recommended_next_focus": "",
+    }
+    provider = assistant.GeminiProvider(
+        FakeGemini(g_reply([g_call("get_event_scope", {"event_type": "shortage", "event_ref": "MED005"}, "s1")]),
+                   g_text(json.dumps(bad_payload))),
+        system_prompt=assistant.IMPACT_SYSTEM_PROMPT, tools=assistant.IMPACT_TOOLS)
+    res = assistant.run_impact_agent(provider, ctx, "shortage", "MED005", user="tester")
+    joined = " | ".join(res["validation_notes"])
+    assert res["report"]["severity"] == "moderate"
+    assert "NOPE999" in joined and "PO-NOPE" in joined and "98765.4" in joined
+
+    # Plain-text non-JSON fallback and budget guardrail
+    plain = assistant.GeminiProvider(
+        FakeGemini(g_text("Plain text impact summary.")),
+        system_prompt=assistant.IMPACT_SYSTEM_PROMPT, tools=assistant.IMPACT_TOOLS)
+    res2 = assistant.run_impact_agent(plain, ctx, "shortage", "MED005", user="tester")
+    assert res2["status"] == "ok" and "not valid JSON" in " ".join(res2["validation_notes"])
+    res3 = assistant.run_impact_agent(plain, ctx, "shortage", "MED005", user="tester", budget=0.0)
+    assert res3["status"] == "budget"
